@@ -1,0 +1,78 @@
+name: Build Linux-Based Bell 1.1 OS
+
+on:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  build-linux-iso:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install ISO Building Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap squashfs-tools xorriso grub-pc-bin grub-common mtools
+
+      - name: Create Custom Linux Root Filesystem
+        run: |
+          # 1. Create a minimal directory structure for Bell 1.1
+          mkdir -p bell_root
+          
+          # 2. Bootstrap a bare-minimum base system (no GUI, no bloat)
+          sudo debootstrap --variant=minbase noble bell_root http://archive.ubuntu.com/ubuntu/
+          
+          # 3. Inject Bell 1.1 custom configurations
+          # This sets the hostname (the name of your OS in the terminal)
+          echo "Bell-1.1" | sudo tee bell_root/etc/hostname
+          
+          # 4. Copy your custom scripts/interface into the OS
+          if [ -d "src" ]; then
+            sudo cp -r src/* bell_root/
+          fi
+
+      - name: Configure VGA Graphics & Cursor Display
+        run: |
+          # Automatically install a minimal X11 server for VGA graphics and cursor tracking
+          # and a lightweight window manager so your background apps can run.
+          sudo chroot bell_root apt-get update
+          sudo chroot bell_root apt-get install -y --no-install-recommends xserver-xorg xinit openbox
+          
+          # Set up Bell 1.1 to boot straight into graphics mode instead of a login prompt
+          mkdir -p bell_root/etc/systemd/system/getty@tty1.service.d
+          echo -e "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear %I \$TERM" | sudo tee bell_root/etc/systemd/system/getty@tty1.service.d/override.conf
+          
+          # Tell the system to launch the graphics server automatically upon autologin
+          echo "exec startx" | sudo tee -a bell_root/root/.bashrc
+
+      - name: Package into Bootable ISO
+        run: |
+          # Create the final directory layout for the ISO
+          mkdir -p iso/boot/grub
+          
+          # Compress the root filesystem into a SquashFS image (how Linux live ISOs work)
+          sudo mksquashfs bell_root iso/live.squashfs -comp xz
+          
+          # Copy the Linux Kernel from the bootstrapped directory to the boot folder
+          sudo cp bell_root/boot/vmlinuz-* iso/boot/vmlinuz
+          sudo cp bell_root/boot/initrd.img-* iso/boot/initrd
+          
+          # Create the GRUB boot menu configuration
+          echo 'set timeout=5' > iso/boot/grub/grub.cfg
+          echo 'set default=0' >> iso/boot/grub/grub.cfg
+          echo 'menuentry "Bell 1.1 (Linux-Based)" {' >> iso/boot/grub/grub.cfg
+          echo '  linux /boot/vmlinuz boot=live quiet splash' >> iso/boot/grub/grub.cfg
+          echo '  initrd /boot/initrd' >> iso/boot/grub/grub.cfg
+          echo '}' >> iso/boot/grub/grub.cfg
+          
+          # Generate the final bootable ISO file
+          sudo grub-mkrescue -o Bell_1.1.iso iso
+
+      - name: Upload Bell 1.1 Linux ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bell-1.1-Linux-OS
+          path: Bell_1.1.iso
